@@ -1,0 +1,224 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>GridShield - Smart Meter Theft Detection</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/chartjs-adapter-date-fns/dist/chartjs-adapter-date-fns.bundle.min.js"></script>
+  <link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css" rel="stylesheet">
+</head>
+<body class="bg-gradient-to-br from-blue-50 to-green-50 min-h-screen">
+  <!-- Login/Register -->
+  <div id="auth" class="flex items-center justify-center min-h-screen">
+    <div class="bg-white p-8 rounded-xl shadow-2xl w-96 max-w-md mx-4">
+      <h1 class="text-3xl font-bold text-gray-800 mb-6 text-center"><i class="fas fa-shield-alt text-green-500"></i> GridShield</h1>
+      <div class="space-y-4">
+        <input id="name" type="text" placeholder="Name" class="w-full p-4 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent">
+        <input id="email" type="email" placeholder="Email" class="w-full p-4 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent">
+        <input id="password" type="password" placeholder="Password" class="w-full p-4 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent">
+        <button onclick="register()" class="w-full bg-green-500 text-white p-4 rounded-lg font-bold hover:bg-green-600 transition">Register</button>
+        <button onclick="login()" class="w-full bg-blue-500 text-white p-4 rounded-lg font-bold hover:bg-blue-600 transition">Login</button>
+      </div>
+      <p class="mt-4 text-center text-sm text-gray-500">Demo: admin@eb.com / 123</p>
+    </div>
+  </div>
+
+  <!-- Dashboard -->
+  <div id="dashboard" class="hidden p-6 max-w-7xl mx-auto">
+    <div class="flex justify-between items-center mb-8">
+      <h1 class="text-4xl font-bold text-gray-800"><i class="fas fa-grid-alt text-green-500"></i> GridShield Dashboard</h1>
+      <button onclick="logout()" class="bg-red-500 text-white px-6 py-2 rounded-lg font-bold hover:bg-red-600 transition">Logout</button>
+    </div>
+
+    <!-- Stats Cards -->
+    <div class="grid grid-cols-1 md:grid-cols-3 gap-6 mb-8">
+      <div class="bg-white p-6 rounded-xl shadow-lg text-center">
+        <i class="fas fa-tachometer-alt text-3xl text-blue-500 mb-2"></i>
+        <div class="text-2xl font-bold text-gray-800" id="totalMeters">0</div>
+        <div>Total Meters</div>
+      </div>
+      <div class="bg-white p-6 rounded-xl shadow-lg text-center">
+        <i class="fas fa-exclamation-triangle text-3xl text-red-500 mb-2"></i>
+        <div class="text-2xl font-bold text-gray-800" id="alertsCount">0</div>
+        <div>Theft Alerts</div>
+      </div>
+      <div class="bg-white p-6 rounded-xl shadow-lg text-center">
+        <label class="cursor-pointer">
+          <i class="fas fa-upload text-3xl text-purple-500 mb-2 block"></i>
+          <div class="text-lg font-bold text-gray-800">Upload CSV</div>
+          <input type="file" id="csvUpload" accept=".csv" class="hidden" onchange="uploadCSV(event)">
+        </label>
+      </div>
+    </div>
+
+    <!-- Chart -->
+    <div class="bg-white p-8 rounded-xl shadow-lg mb-8">
+      <canvas id="usageChart"></canvas>
+    </div>
+
+    <!-- Alerts -->
+    <div id="alerts" class="space-y-3 mb-8"></div>
+
+    <!-- Reports -->
+    <div class="bg-white p-6 rounded-xl shadow-lg">
+      <h2 class="text-2xl font-bold mb-4">Reports</h2>
+      <button onclick="exportReport()" class="bg-indigo-500 text-white px-6 py-2 rounded-lg font-bold hover:bg-indigo-600 mr-4">Export CSV</button>
+      <button onclick="clearData()" class="bg-gray-500 text-white px-6 py-2 rounded-lg font-bold hover:bg-gray-600">Clear Data</button>
+    </div>
+  </div>
+
+  <script>
+    let users = JSON.parse(localStorage.getItem('users')) || [];
+    let data = JSON.parse(localStorage.getItem('meterData')) || [];
+    let currentUser = localStorage.getItem('currentUser');
+    let chart;
+
+    // Auth
+    function register() {
+      const name = document.getElementById('name').value;
+      const email = document.getElementById('email').value;
+      const password = document.getElementById('password').value;
+      if (!name || !email || !password) return alert('Fill all fields');
+      if (users.find(u => u.email === email)) return alert('User exists');
+      users.push({name, email, password});
+      localStorage.setItem('users', JSON.stringify(users));
+      alert('Registered! Login now.');
+    }
+
+    function login() {
+      const email = document.getElementById('email').value;
+      const password = document.getElementById('password').value;
+      const user = users.find(u => u.email === email && u.password === password);
+      if (!user) return alert('Invalid credentials');
+      localStorage.setItem('currentUser', user.email);
+      currentUser = user.email;
+      document.getElementById('auth').classList.add('hidden');
+      document.getElementById('dashboard').classList.remove('hidden');
+      updateDashboard();
+    }
+
+    function logout() {
+      localStorage.removeItem('currentUser');
+      document.getElementById('dashboard').classList.add('hidden');
+      document.getElementById('auth').classList.remove('hidden');
+      document.getElementById('name').value = '';
+      document.getElementById('email').value = '';
+      document.getElementById('password').value = '';
+    }
+
+    // Theft Detection (Z-score anomaly)
+    function detectTheft(usage) {
+      if (usage.length < 10) return false;
+      const mean = usage.slice(0, -1).reduce((a, b) => a + b, 0) / (usage.length - 1);
+      const variance = usage.slice(0, -1).reduce((sum, x) => sum + Math.pow(x - mean, 2), 0) / (usage.length - 1);
+      const std = Math.sqrt(variance);
+      const z = Math.abs((usage[usage.length - 1] - mean) / std);
+      return z > 3 || usage[usage.length - 1] === 0; // Theft flag
+    }
+
+    // CSV Upload
+    function uploadCSV(event) {
+      const file = event.target.files[0];
+      const reader = new FileReader();
+      reader.onload = (e) => {
+        const csv = e.target.result;
+        const lines = csv.split('
+').slice(1); // Skip header
+        const usage = lines.map(line => parseFloat(line.split(',')[1])).filter(n => !isNaN(n));
+        if (usage.length === 0) return alert('Invalid CSV: needs usage column');
+        
+        const isTheft = detectTheft(usage);
+        const timestamp = new Date().toISOString();
+        const encrypted = btoa(JSON.stringify(usage)); // Base64 "encrypt"
+        
+        data.push({meterId: 'M' + (data.length + 1), usage, timestamp, isTheft, encrypted});
+        localStorage.setItem('meterData', JSON.stringify(data));
+        updateDashboard();
+        if (isTheft) showAlert('Theft detected on M' + (data.length) + '! Zero/spike usage.');
+      };
+      reader.readAsText(file);
+    }
+
+    // Update UI
+    function updateDashboard() {
+      document.getElementById('totalMeters').textContent = data.length;
+      const alertsCount = data.filter(d => d.isTheft).length;
+      document.getElementById('alertsCount').textContent = alertsCount;
+      renderChart();
+      renderAlerts();
+    }
+
+    // Chart
+    function renderChart() {
+      const ctx = document.getElementById('usageChart').getContext('2d');
+      if (chart) chart.destroy();
+      const labels = data.map(d => new Date(d.timestamp).toLocaleTimeString());
+      const usages = data.flatMap(d => d.usage.slice(-5));
+      
+      chart = new Chart(ctx, {
+        type: 'line',
+        data: {
+          labels,
+          datasets: [{
+            label: 'Usage (kWh)',
+            data: usages,
+            borderColor: 'rgb(34,197,94)',
+            backgroundColor: 'rgba(34,197,94,0.1)',
+            tension: 0.4
+          }]
+        },
+        options: { responsive: true, scales: { y: { beginAtZero: true } } }
+      });
+    }
+
+    // Alerts
+    function renderAlerts() {
+      const container = document.getElementById('alerts');
+      const thefts = data.filter(d => d.isTheft);
+      container.innerHTML = thefts.map(d => 
+        `<div class="bg-red-100 border-l-4 border-red-500 p-4 rounded-lg flex justify-between items-center">
+          <span><i class="fas fa-exclamation-triangle mr-2"></i> Theft on ${d.meterId}: ${d.usage.slice(-1)} kWh</span>
+          <button onclick="decryptData('${d.encrypted}')" class="text-red-700 hover:text-red-900">View Encrypted</button>
+        </div>`
+      ).join('') || '<p class="text-gray-500">No alerts</p>';
+    }
+
+    function showAlert(msg) {
+      const alertDiv = document.createElement('div');
+      alertDiv.className = 'bg-red-100 border-l-4 border-red-500 p-4 rounded-lg mb-4 animate-pulse';
+      alertDiv.innerHTML = `<i class="fas fa-bell mr-2"></i> ${msg}`;
+      document.getElementById('alerts').prepend(alertDiv);
+      setTimeout(() => alertDiv.remove(), 5000);
+    }
+
+    // Utils
+    function decryptData(encrypted) {
+      alert('Decrypted Data: ' + atob(encrypted));
+    }
+
+    function exportReport() {
+      const csv = 'Meter,Last Usage,Is Theft,Timestamp
+' + data.map(d => `${d.meterId},${d.usage.slice(-1)},${d.isTheft},${d.timestamp}`).join('
+');
+      const blob = new Blob([csv], {type: 'text/csv'});
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url; a.download = 'gridshield-report.csv'; a.click();
+    }
+
+    function clearData() {
+      data = []; localStorage.setItem('meterData', '[]');
+      updateDashboard();
+    }
+
+    // Init
+    if (currentUser) {
+      document.getElementById('auth').classList.add('hidden');
+      document.getElementById('dashboard').classList.remove('hidden');
+      updateDashboard();
+    }
+  </script>
+</body>
+</html>
